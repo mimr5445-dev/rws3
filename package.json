@@ -1,0 +1,33 @@
+{
+  "name": "globe-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone WGS84 globe, geographic camera and cinematic scene engine extracted from God's Eye View",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "node --test 'src/**/*.test.mjs'",
+    "test:unit": "node --test 'src/**/*.test.mjs'",
+    "build": "vite build",
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "package:local": "npm run build && node scripts/package-local.mjs",
+    "serve:local": "node scripts/local-server.mjs dist"
+  },
+  "dependencies": {
+    "cesium": "1.138.0",
+    "kdbush": "4.0.2"
+  },
+  "devDependencies": {
+    "pbf": "5.1.2",
+    "vite": "6.4.4",
+    "vite-plugin-cesium": "1.2.23"
+  },
+  "overrides": {
+    "@cesium/engine": "22.3.0",
+    "@cesium/widgets": "14.3.0"
+  }
+}

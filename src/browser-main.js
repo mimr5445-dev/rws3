@@ -1,0 +1,167 @@
+import { mountStillExport } from './offline/stillExport.js';
+import { createContentLayer } from './offline/contentLayer.js';
+import { mountContentPanel } from './offline/contentPanel.js';
+import { mountCountrySearch } from './offline/countrySearch.js';
+import { mountToolsPanel } from './offline/toolsPanel.js';
+import { mountBookmarkPanel } from './offline/bookmarkPanel.js';
+import { Color, Cartesian3, Cartographic, Math as CesiumMath, Rectangle, ScreenSpaceEventHandler, ScreenSpaceEventType } from 'cesium';
+import { countryAt, countryPolygons, countryViewBounds } from './offline/countrySelection.js';
+import { createGlobeEngine, cesiumViewerOf } from './engine.js';
+import { createEarthStarter } from './offline/earthStarter.js';
+
+const PACK_ROOT = '/data-packs/earth-starter';
+const status = document.getElementById('status');
+const toolsPanel = mountToolsPanel();
+const setStatus = (text) => { status.textContent = text; };
+
+try {
+  setStatus('Loading local Earth pack…');
+  const [manifestResponse, topologyResponse] = await Promise.all([
+    fetch(`${PACK_ROOT}/manifest.json`),
+    fetch(`${PACK_ROOT}/countries-50m.json`),
+  ]);
+  if (!manifestResponse.ok || !topologyResponse.ok)
+    throw new Error('The local Earth data pack could not be read.');
+  const manifest = await manifestResponse.json();
+  const topology = await topologyResponse.json();
+  const earth = createEarthStarter(topology);
+  document.getElementById('credit').textContent = manifest.credits;
+
+  const engine = await createGlobeEngine({
+    container: document.getElementById('globe'),
+    imagery: [{
+      kind: 'canvas',
+      tiling: 'geographic',
+      minLevel: 0,
+      maxLevel: 8,
+      tileSize: 256,
+      drawTile: earth.drawTile,
+      credit: { text: manifest.credits },
+    }],
+    terrain: { kind: 'ellipsoid' },
+  });
+
+  const { renderer } = engine;
+  const camera = renderer.camera;
+  let content;
+  const playback = mountBookmarkPanel(camera, { beforePlay: () => content?.cancel() });
+  const viewer = cesiumViewerOf(renderer);
+  toolsPanel.observeScene(viewer);
+  viewer.scene.backgroundColor = Color.fromCssColorString('#030914');
+  viewer.scene.globe.baseColor = Color.fromCssColorString('#0a2030');
+  // Keep the starter map independent of altitude-sensitive atmospheric
+  // scattering. Reintroduce cinematic atmosphere only after visual validation.
+  viewer.scene.globe.showGroundAtmosphere = false;
+  if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = false;
+  viewer.scene.fog.enabled = false;
+  // This explanatory basemap must remain readable regardless of scene time.
+  // Solar lighting can put the initial camera on a nearly black night side.
+  viewer.scene.globe.enableLighting = false;
+
+  content = mountContentPanel(createContentLayer(viewer), () => playback.stop());
+  mountStillExport(renderer, viewer, manifest.credits, () => { playback.stop(); content.cancel(); });
+  const selectionName = document.getElementById('country-name');
+  const focusButton = document.getElementById('focus-country');
+  const selectedOutlines = [];
+  let selectedCountry = null;
+  const clearSelection = () => {
+    for (const entity of selectedOutlines) viewer.entities.remove(entity);
+    selectedOutlines.length = 0;
+    selectedCountry = null;
+    selectionName.textContent = 'اختر دولة';
+    focusButton.disabled = true;
+    viewer.scene.requestRender();
+  };
+  const selectCountry = (feature) => {
+    playback.stop();
+    content.cancel();
+    clearSelection();
+    if (!feature) return;
+    selectedCountry = feature;
+    selectionName.textContent = feature.properties.name || String(feature.id);
+    focusButton.disabled = false;
+    for (const rings of countryPolygons(feature)) {
+      for (const ring of rings) {
+        selectedOutlines.push(viewer.entities.add({
+          polyline: {
+            positions: Cartesian3.fromDegreesArrayHeights(ring.flatMap(([lon, lat]) => [lon, lat, 2500])),
+            width: 3,
+            material: Color.fromCssColorString('#ffe39a'),
+          },
+        }));
+      }
+    }
+    viewer.scene.requestRender();
+  };
+  const selectionInput = new ScreenSpaceEventHandler(viewer.scene.canvas);
+  for (const eventType of [ScreenSpaceEventType.LEFT_DOWN, ScreenSpaceEventType.RIGHT_DOWN, ScreenSpaceEventType.MIDDLE_DOWN, ScreenSpaceEventType.WHEEL, ScreenSpaceEventType.PINCH_START])
+    selectionInput.setInputAction(() => playback.stop(), eventType);
+  selectionInput.setInputAction(({ position }) => {
+    const point = viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
+    if (!point) { if (!content.handleClick(null)) clearSelection(); return; }
+    const geographic = Cartographic.fromCartesian(point);
+    const location = { lon: CesiumMath.toDegrees(geographic.longitude), lat: CesiumMath.toDegrees(geographic.latitude) };
+    if (content.handleClick(location)) return;
+    selectCountry(countryAt(earth.countries, location.lon, location.lat));
+  }, ScreenSpaceEventType.LEFT_CLICK);
+  focusButton.addEventListener('click', () => {
+    playback.stop();
+    if (!selectedCountry) return;
+    const bounds = countryViewBounds(selectedCountry);
+    if (!bounds) return;
+    viewer.camera.flyTo({
+      destination: Rectangle.fromDegrees(bounds.west, bounds.south, bounds.east, bounds.north),
+      duration: 1.4,
+    });
+  });
+  mountCountrySearch(earth.countries, selectCountry);
+  document.getElementById('clear-country').addEventListener('click', clearSelection);
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted && !selectionInput.isDestroyed()) selectionInput.destroy();
+  });
+
+  const worldView = () => camera.flyTo(
+    { lon: 0, lat: 17, height: 23_500_000 },
+    {
+      durationS: 1.1,
+      orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+    },
+  );
+  const sanaaView = () => camera.flyTo(
+    { lon: 44.2075, lat: 15.3694, height: 5_400_000 },
+    {
+      durationS: 1.6,
+      orientation: { heading: 0.12, pitch: -0.72, roll: 0 },
+    },
+  );
+  document.getElementById('world-view').addEventListener('click', () => { playback.stop(); content.cancel(); void worldView(); });
+  document.getElementById('sanaa-view').addEventListener('click', () => { playback.stop(); content.cancel(); void sanaaView(); });
+
+  window.globeEngine = engine;
+  window.offlineEarthPack = {
+    id: manifest.id,
+    version: manifest.version,
+    countryCount: earth.countryCount,
+    networkRequired: false,
+    terrain: 'ellipsoid (no elevation tiles in v0.1.0)',
+  };
+  window.testGlobe = {
+    async run() {
+      const { checkRendererShape } = await import('./render/contract/index.js');
+      return [
+        { name: 'renderer-contract', value: checkRendererShape(renderer) },
+        { name: 'offline-earth-pack', value: window.offlineEarthPack },
+        { name: 'camera', value: camera.pose() },
+      ];
+    },
+  };
+
+  await renderer.frame.renderOnce({ timeoutMs: 5000 }).catch(() => {});
+  setStatus('');
+} catch (error) {
+  console.error('[Offline Earth] Startup failed:', error);
+  setStatus(`تعذّر تشغيل الكرة الأرضية: ${error?.message ?? error}`);
+  status.hidden = false;
+  toolsPanel.open();
+  throw error;
+}
